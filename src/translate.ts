@@ -71,7 +71,7 @@ export async function translate(
             cancellable: false
         }, async () => {
             const result = await llmService.sendPrompt(
-                systemPrompt, userPrompt, 0.1, outputChannel
+                systemPrompt, userPrompt, undefined, outputChannel
             );
 
             if (targetUri) {

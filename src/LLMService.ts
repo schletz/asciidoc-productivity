@@ -1,6 +1,5 @@
 import { performance } from 'perf_hooks';
-import ConfigurationService from './ConfigurationService';
-import TemperatureSupport from './TemperatureSupport';
+import ConfigurationService, { ReasoningEffort } from './ConfigurationService';
 import type * as vscode from 'vscode';
 
 /** Usage metrics of one completion. */
@@ -49,33 +48,33 @@ interface CompletionRequestOptions {
     systemPrompt: string;
     userPrompt: string;
     maxTokens: number;
-    /** Sampling temperature, or null when the model does not accept it. */
-    temperature: number | null;
+    /** Optional reasoning effort level; omitted from the request when undefined. */
+    reasoningEffort?: ReasoningEffort;
 }
 
 /**
  * Sends one system and one user message to the configured LLM endpoint. Speaks the native
  * Anthropic Messages API when the host contains `anthropic.com`, otherwise OpenAI-compatible
- * chat completions (OpenAI, Google Gemini, LM Studio, Ollama, ...). Requests have no timeout.
+ * chat completions (OpenAI, Google Gemini, LM Studio, Ollama, llama.cpp, ...). Requests have
+ * no timeout.
  */
 export default class LLMService {
     private configService: ConfigurationService;
-    private temperatureSupport: TemperatureSupport;
 
     /**
      * @param configService - Source of URL, model, API key and token limit, read per request.
      */
     constructor(configService: ConfigurationService) {
         this.configService = configService;
-        this.temperatureSupport = new TemperatureSupport();
     }
 
     /**
      * Sends a prompt and returns the trimmed answer.
      * @param systemPrompt - Instruction for the model.
      * @param userPrompt - Text to process.
-     * @param temperature - Sampling temperature. It is omitted for models that do not accept
-     *   it; a request rejected because of it is repeated once without it.
+     * @param reasoningEffort - Optional reasoning effort level (`reasoning_effort` for
+     *   OpenAI-compatible endpoints, `output_config.effort` for Anthropic). When undefined,
+     *   it is omitted from the request.
      * @param outputChannel - Optional log for endpoint, model and speed.
      * @returns The answer and its metrics.
      * @throws Error with status and response body if the endpoint answers with an error.
@@ -83,7 +82,7 @@ export default class LLMService {
     public async sendPrompt(
         systemPrompt: string,
         userPrompt: string,
-        temperature: number,
+        reasoningEffort?: ReasoningEffort,
         outputChannel?: vscode.OutputChannel
     ): Promise<PromptResult> {
         const url = this.configService.getCompletionsUrl();
@@ -99,40 +98,22 @@ export default class LLMService {
             systemPrompt,
             userPrompt,
             maxTokens,
-            temperature: this.temperatureSupport.isSupported(model) ? temperature : null
+            reasoningEffort
         };
 
         if (outputChannel) {
             outputChannel.appendLine(`\n[LLMService] Sending request to: ${url}`);
             outputChannel.appendLine(`[LLMService] Provider: ${provider}, Model: ${model}`);
-            outputChannel.appendLine(`[LLMService] Temperature: ${options.temperature ?? 'omitted (not supported by model)'}`);
+            outputChannel.appendLine(`[LLMService] Reasoning effort: ${reasoningEffort ?? 'omitted (not configured)'}`);
         }
 
-        let startTime = performance.now();
-        let response = await this.postCompletion(provider, options);
+        const startTime = performance.now();
+        const response = await this.postCompletion(provider, options);
 
         if (!response.ok) {
             // The error body usually explains the failure, so it goes into the message.
             const details = await response.text().catch(() => '');
-
-            // The static model check cannot know every model id. A rejection of the
-            // temperature corrects it for this instance, and the request is repeated once.
-            if (options.temperature === null
-                || !TemperatureSupport.isTemperatureRejection(response.status, details)) {
-                throw new Error(`API Error: Status ${response.status} - ${response.statusText}${details ? ` - ${details}` : ''}`);
-            }
-
-            this.temperatureSupport.rememberRejection(model);
-            outputChannel?.appendLine(
-                `[LLMService] Model ${model} rejected the temperature parameter. Retrying without it.`);
-
-            startTime = performance.now();
-            response = await this.postCompletion(provider, { ...options, temperature: null });
-
-            if (!response.ok) {
-                const retryDetails = await response.text().catch(() => '');
-                throw new Error(`API Error: Status ${response.status} - ${response.statusText}${retryDetails ? ` - ${retryDetails}` : ''}`);
-            }
+            throw new Error(`API Error: Status ${response.status} - ${response.statusText}${details ? ` - ${details}` : ''}`);
         }
 
         const data: any = await response.json();
@@ -165,7 +146,7 @@ export default class LLMService {
     /**
      * Builds the request for the dialect and posts it.
      * @param provider - API dialect.
-     * @param options - Request parameters with the effective temperature.
+     * @param options - Request parameters.
      * @returns The response, successful or not.
      */
     private async postCompletion(
@@ -211,8 +192,8 @@ export default class LLMService {
             messages: [{ role: 'user', content: options.userPrompt }]
         };
 
-        if (options.temperature !== null) {
-            body.temperature = options.temperature;
+        if (options.reasoningEffort) {
+            body.output_config = { effort: options.reasoningEffort };
         }
 
         return {
@@ -244,8 +225,8 @@ export default class LLMService {
             max_tokens: options.maxTokens
         };
 
-        if (options.temperature !== null) {
-            body.temperature = options.temperature;
+        if (options.reasoningEffort) {
+            body.reasoning_effort = options.reasoningEffort;
         }
 
         return {

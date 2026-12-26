@@ -218,10 +218,6 @@ class LLMService {
   Builds Anthropic or OpenAI requests,
   normalizes the answer
 }
-class TemperatureSupport {
-  Decides whether temperature is sent,
-  remembers rejections
-}
 cloud "LLM endpoint" as endpoint
 
 extension ..> ConfigurationService : new per command
@@ -233,7 +229,6 @@ sendToAi ..> ConfigurationService : getSystemPrompts
 sendFilesToAi ..> ConfigurationService : getSystemPrompts
 translate ..> ConfigurationService : getDefaultTargetLanguage
 LLMService --> ConfigurationService : URL, model, key, maxTokens
-LLMService --> TemperatureSupport
 LLMService ..> endpoint : fetch POST
 @enduml
 ```
@@ -395,7 +390,7 @@ The preview, in contrast, requires the language id `asciidoc`, i.e. an installed
 
 ### Settings
 
-Section `asciidoc-productivity`. Every default is declared twice: in package.json (`contributes.configuration`) and as fallback in the getter of `ConfigurationService`.
+Section `asciidoc-productivity`. Every default except `systemPrompts` is declared twice: in package.json (`contributes.configuration`) and as fallback in the getter of `ConfigurationService`.
 
 | Key | Default | Notes |
 | --- | --- | --- |
@@ -418,11 +413,12 @@ Dialect: host contains `anthropic.com` → Anthropic, otherwise OpenAI (also for
 | URL | `new URL('messages', base)` | `completionsUrl` unchanged |
 | Auth | `x-api-key`, `anthropic-version: 2023-06-01` | `Authorization: Bearer <key>`, without key `Bearer EMPTY` |
 | System prompt | field `system` | message with `role: system` |
+| Reasoning effort | `output_config: { effort }` | `reasoning_effort` |
 | Content | all `text` blocks joined, trimmed | `choices[0].message.content`, trimmed |
 | Truncated | `stop_reason === 'max_tokens'` | `finish_reason === 'length'` |
 | Usage | `usage.input_tokens/output_tokens` | `usage.prompt_tokens/completion_tokens` |
 
-`temperature` is omitted when `TemperatureSupport` says so. Requests have no timeout and no retry other than the temperature retry.
+`reasoningEffort` (`low` | `medium` | `high` | `xhigh`) is omitted when not configured. `temperature` is never sent. Requests have no timeout and no retries.
 
 LM Studio (default `completionsUrl`) serves both `/v1/chat/completions` and `/v1/messages`; both dialects work with it, but a localhost URL always selects the OpenAI dialect. To exercise the Anthropic dialect locally, redirect `fetch` from `https://api.anthropic.com/v1/` to `http://localhost:1234/v1/` (as `MockLlmServer.interceptAnthropic` does). Reasoning models (e.g. Qwen 3.6) spend output tokens on thinking in the OpenAI dialect, which the content excludes; a small `maxOutputTokens` can then yield an empty, truncated answer.
 
@@ -584,33 +580,25 @@ Literal delimiter (no regex, multi-character allowed); only trailing line breaks
 #### ConfigurationService (ConfigurationService.ts)
 
 Stateless; every getter reads the configuration anew.
-`getSystemPrompts()`: user prompts from `globalValue`, or only if that is empty from `workspaceValue` (never merged), followed by each built-in prompt whose name the user did not use. `inspect` ignores the package.json default, which only mirrors the built-in list for the settings UI; keep both identical. A user prompt without `temperature` gets 0.1 in the commands.
+`getSystemPrompts()`: reads the built-in prompts from `inspect('systemPrompts').defaultValue` in `package.json` (single source of truth). User entries come from `globalValue`, or only if that is empty from `workspaceValue` (never merged), matched by `name`. An entry matching a built-in prompt can omit `prompt` to keep the built-in text and only override `reasoningEffort`; `reasoningEffort: null` explicitly clears it so the parameter is omitted. Providing a custom `prompt` without `reasoningEffort` also clears it. Non-matching entries without `prompt` are ignored. Unoverridden built-in prompts (`low` for "Check spelling and grammar" and "Simplify text", `medium` for "Rewrite for Agent") follow in declaration order.
 
 #### LLMService (LLMService.ts)
 
-Created per command invocation (extension.ts), so `TemperatureSupport` state lives for one command, e.g. across the files of one `sendFilesToAi` run.
+Created per command invocation (extension.ts).
 
 | Member | Summary |
 | --- | --- |
-| `sendPrompt(system, user, temperature, channel?)` | reads settings, sends, on HTTP 400 mentioning "temperature" remembers the model and retries once without; throws `API Error: Status …` with the body otherwise |
+| `sendPrompt(system, user, reasoningEffort?, channel?)` | reads settings, sends (`reasoningEffort` omitted when undefined, otherwise mapped to `reasoning_effort` or `output_config.effort`); throws `API Error: Status …` with the body on HTTP errors |
 | `PromptResult.stats` | null if the answer reports no completion tokens; then commands show neither statistics nor the truncation warning |
 | `PromptStats.hasLengthExceeded` | truncation flag, checked by all three commands |
-
-#### TemperatureSupport (TemperatureSupport.ts)
-
-| Member | Summary |
-| --- | --- |
-| `ANTHROPIC_MODEL_ID` | `claude-(family)-(major)(-minor)?`; dated Claude 3 ids (`claude-3-opus-…`) do not match and count as supported |
-| `isSupported(model)` | false after a remembered rejection, for major ≥ 5, and for opus 4.7+; true for all non-Claude ids |
-| `isTemperatureRejection(status, body)` | status 400 and body matches `/temperature/i` |
 
 #### Commands
 
 | Command | Notes |
 | --- | --- |
-| translate | system prompt declares the text inside `<text_to_translate>` tags as data, guarding against instructions in the document; temperature fixed 0.1; replaces `activeEditor.selection` at answer time (moves with the cursor); the file branch (`clickedUri`) is unused, extension.ts passes undefined; errors → error message |
-| sendToAi | QuickPick of prompts plus "Custom Prompt..." (prompt and temperature input); replaces the selection captured at the start; errors → warning message |
-| sendFilesToAi | collects all files recursively, only dot-directories skipped, no include/exclude settings; progress proportional to file size; cancel between files; strips one surrounding code fence from the answer; truncated answer → modal warning, file unchanged; errors are counted and logged |
+| translate | system prompt declares the text inside `<text_to_translate>` tags as data, guarding against instructions in the document; `reasoningEffort` omitted; replaces `activeEditor.selection` at answer time (moves with the cursor); the file branch (`clickedUri`) is unused, extension.ts passes undefined; errors → error message |
+| sendToAi | QuickPick of prompts plus "Custom Prompt..." (prompt input and optional `reasoningEffort` QuickPick); replaces the selection captured at the start; errors → warning message |
+| sendFilesToAi | collects all files recursively, only dot-directories skipped, no include/exclude settings; optional `reasoningEffort` QuickPick for custom prompts; progress proportional to file size; cancel between files; strips one surrounding code fence from the answer; truncated answer → modal warning, file unchanged; errors are counted and logged |
 
 `MAX_CHARS = 16384` in sendToAi.ts and translate.ts (two copies): only a warning, against token costs with cloud models (per user).
 
@@ -707,7 +695,7 @@ Not covered: context menus and `when` clauses, the webview content, Docker featu
 - **kroki.io fallback is intended** (per user): while no local Kroki port is known (Docker missing, startup running or failed), no `:kroki-server-url:` is injected, so asciidoctor-kroki sends PlantUML sources to `https://kroki.io`. Online this bridges the container startup; offline the diagrams are simply missing until the container runs. Do not "fix" it by blocking kroki.io, and do not make any feature depend on an online service. The error message says "without PlantUML support", which is only true offline.
 - **Destructive commands**: sendFilesToAi overwrites every collected file without backup, binaries and `node_modules` included. exportAsPdf overwrites `<name>.pdf` and deletes `.asciidoctor/`. Image commands overwrite the file chosen in the save dialog.
 - **Anthropic URL**: `completionsUrl` must be the base `…/v1/`; `…/v1/messages` yields `…/v1/messages/messages`.
-- **Values kept in sync by hand**: `sourceTypes` keys = `includeExtensions` default in package.json and ConfigurationService.ts; markup extensions in createMarkupSyntax.ts = regex in the editor/context `when` clauses; every setting default in package.json and its getter; built-in system prompts in ConfigurationService.ts and package.json.
+- **Values kept in sync by hand**: `sourceTypes` keys = `includeExtensions` default in package.json and ConfigurationService.ts; markup extensions in createMarkupSyntax.ts = regex in the editor/context `when` clauses; every setting default except `systemPrompts` in package.json and its getter.
 - **Kroki image** is never updated; the PDF image is never rebuilt (delete it manually after Dockerfile changes).
 - **Type gaps**: some callers use `(Buffer.from(...) as any).getStringWithEncodingDetection()`; LLM response JSON is `any`.
 
@@ -727,11 +715,9 @@ Not covered: context menus and `when` clauses, the webview content, Docker featu
 
 **New binary extractor** (e.g. xlsx) — function like `copyDocx` and entry in `parsers` (copySourcesToClipboard.ts). Do not add the extension to `sourceTypes`, or the 50 KiB limit applies.
 
-**New built-in system prompt** — `defaultPrompts` in `getSystemPrompts` and the `systemPrompts` default in package.json.
+**New built-in system prompt** — add it to the `systemPrompts` default in package.json; `ConfigurationService.getSystemPrompts` reads it via `inspect(...).defaultValue`.
 
 **New LLM dialect** — extend `ApiProvider`, `detectProvider`, add `build…Request`/`parse…Response`, branch in `postCompletion` and `sendPrompt`; return `CompletionData`. Add the answer format to `MockLlmServer.handle`.
-
-**More models without temperature** — rule in `TemperatureSupport.isSupportedByModelId`; the runtime fallback catches unknown models at the cost of one failed request per command.
 
 **Preview rendering** — attributes in lib/preview.js, MathJax config and script tags in `getWebviewContent`, styles in lib/preview.css, fonts in lib/fonts. New resources must be local files under lib/ (offline, `localResourceRoots`, CSP). Update vendor bundles as described under *Bundled libraries*.
 

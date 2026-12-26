@@ -21,8 +21,7 @@ import { PreviewService } from './PreviewService';
 import { runMarkupCommand } from './runMarkupCommand';
 
 /**
- * Registers all commands of the extension. The LLM services are created per invocation,
- * so a model's rejected temperature parameter is only remembered for one command run.
+ * Registers all commands of the extension. The LLM services are created per invocation.
  * @param context - Extension context; registered commands are disposed with it.
  */
 export function activate(context: ExtensionContext) {

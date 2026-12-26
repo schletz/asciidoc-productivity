@@ -1,17 +1,34 @@
 import * as vscode from 'vscode';
 
-/** A preset task of the "Send to AI" commands. */
+/** Supported reasoning effort levels for LLM requests. */
+export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
+
+/** Supported reasoning effort values in ascending order. */
+export const REASONING_EFFORT_LEVELS: readonly ReasoningEffort[] = [
+    'low', 'medium', 'high', 'xhigh'
+];
+
+/** A resolved preset task of the "Send to AI" commands. */
 export interface SystemPrompt {
     /** Label shown in the QuickPick; identifies the prompt when merging with the built-in ones. */
     name: string;
     prompt: string;
-    /** Optional in user settings; callers fall back to 0.1. */
-    temperature: number;
+    /** Optional reasoning effort; omitted from the request when undefined. */
+    reasoningEffort?: ReasoningEffort;
+}
+
+/** Raw entry from settings.json; allows partial overrides of built-in prompts. */
+interface SystemPromptSetting {
+    name: string;
+    prompt?: string;
+    /** Setting `null` explicitly clears a built-in prompt's reasoning effort. */
+    reasoningEffort?: ReasoningEffort | null;
 }
 
 /**
- * Reads the settings of the section `asciidoc-productivity`. Every getter repeats the default
- * declared in package.json, so both places must be changed together.
+ * Reads the settings of the section `asciidoc-productivity`. Every getter except
+ * `getSystemPrompts` repeats the default declared in package.json, so both places must be
+ * changed together.
  */
 export default class ConfigurationService {
     constructor() { }
@@ -105,40 +122,56 @@ export default class ConfigurationService {
     }
 
     /**
-     * Returns the user's prompts followed by every built-in prompt whose name the user has not
-     * taken. The built-in list mirrors the default in package.json, which is never read here
-     * because `inspect` only returns explicitly set values.
-     * @returns The prompts in QuickPick order.
+     * Returns the user's prompts merged with the built-in defaults declared in `package.json`.
+     * Matching by `name` lets a user entry override only `reasoningEffort` (or clear it with
+     * `null`) while inheriting the built-in `prompt` text. Unoverridden built-in prompts follow
+     * in declaration order.
+     * @returns The resolved prompts in QuickPick order.
      */
     public getSystemPrompts(): SystemPrompt[] {
         const config = vscode.workspace.getConfiguration('asciidoc-productivity');
+        const configValue = config.inspect<SystemPromptSetting[]>('systemPrompts');
 
-        const defaultPrompts: SystemPrompt[] = [
-            {
-                "name": "Check spelling and grammar",
-                "prompt": "Correct spelling, grammar, and punctuation of the provided text in the user message.\nMaintain the original tone and all formatting (especially AsciiDoc/Markdown syntax and source blocks).\nOutput ONLY the corrected text. Do not add explanations or comments.",
-                "temperature": 0.1
-            },
-            {
-                "name": "Simplify text",
-                "prompt": "Rewrite the provided German text in the user message to be clear and easily understandable for non-native students with a B2 language level.\nKeep all technical terms intact, but resolve overly nested sentences (Schachtelsätze) and avoid unnecessary passive voice.\nMaintain the original tone and all formatting (especially AsciiDoc/Markdown syntax and source blocks).\nOutput ONLY the rewritten text. Do not add explanations or comments.",
-                "temperature": 0.2
-            },
-            {
-                "name": "Rewrite for Agent",
-                "prompt": "Translate the user message text into English and restructure it for an AI agent. Requirements: token-efficient, no information loss.\n\nYou have the following Markdown structural elements available, which you can use and combine:\n\n- Tables\n- Lists (ordered and unordered).\n- Plain text (prose).\n\nOutput ONLY the rewritten text. Do not add explanations or comments.",
-                "temperature": 0.2
+        // Read built-in prompts from package.json so they exist in only one place.
+        const defaultPrompts = new Map<string, SystemPrompt>();
+        for (const entry of configValue?.defaultValue ?? []) {
+            if (typeof entry.prompt === 'string') {
+                defaultPrompts.set(entry.name, {
+                    name: entry.name,
+                    prompt: entry.prompt,
+                    reasoningEffort: entry.reasoningEffort ?? undefined
+                });
             }
-        ];
+        }
 
-        const configValue = config.inspect<SystemPrompt[]>('systemPrompts');
         // The workspace list is only used if no global list exists; the two are not merged.
         const userPrompts = configValue?.globalValue || configValue?.workspaceValue || [];
+        const combinedPrompts: SystemPrompt[] = [];
+        const handledNames = new Set<string>();
 
-        const combinedPrompts = [...userPrompts];
+        for (const userEntry of userPrompts) {
+            const builtIn = defaultPrompts.get(userEntry.name);
+            const hasPrompt = userEntry.prompt !== undefined;
+            const hasEffort = userEntry.reasoningEffort !== undefined;
 
-        for (const defaultPrompt of defaultPrompts) {
-            if (!combinedPrompts.some(p => p.name === defaultPrompt.name)) {
+            if (builtIn) {
+                handledNames.add(userEntry.name);
+                const prompt = hasPrompt ? userEntry.prompt! : builtIn.prompt;
+                const reasoningEffort = hasEffort
+                    ? (userEntry.reasoningEffort ?? undefined)
+                    : (hasPrompt ? undefined : builtIn.reasoningEffort);
+                combinedPrompts.push({ name: userEntry.name, prompt, reasoningEffort });
+            } else if (hasPrompt) {
+                combinedPrompts.push({
+                    name: userEntry.name,
+                    prompt: userEntry.prompt!,
+                    reasoningEffort: userEntry.reasoningEffort ?? undefined
+                });
+            }
+        }
+
+        for (const [name, defaultPrompt] of defaultPrompts) {
+            if (!handledNames.has(name)) {
                 combinedPrompts.push(defaultPrompt);
             }
         }

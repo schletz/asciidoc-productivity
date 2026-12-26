@@ -3,7 +3,7 @@
   "publisher": "schletz",
   "displayName": "asciidoc-productivity",
   "description": "Improves AsciiDoc editing features.",
-  "version": "1.0.31",
+  "version": "1.0.32",
   "icon": "icon.png",
   "repository": {
     "type": "git",
@@ -84,7 +84,21 @@
               },
               "prompt": {
                 "type": "string",
-                "description": "The system prompt sent to the LLM."
+                "description": "The system prompt sent to the LLM. Optional when overriding a built-in prompt by name."
+              },
+              "reasoningEffort": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  null
+                ],
+                "description": "Optional reasoning effort sent to the LLM (reasoning_effort for OpenAI-compatible endpoints, output_config.effort for Anthropic). Set to null to override a built-in prompt and omit the parameter."
               }
             }
           },
@@ -92,17 +106,17 @@
             {
               "name": "Check spelling and grammar",
               "prompt": "Correct spelling, grammar, and punctuation of the provided text in the user message.\nMaintain the original tone and all formatting (especially AsciiDoc/Markdown syntax and source blocks).\nOutput ONLY the corrected text. Do not add explanations or comments.",
-              "temperature": 0.1
+              "reasoningEffort": "low"
             },
             {
               "name": "Simplify text",
               "prompt": "Rewrite the provided German text in the user message to be clear and easily understandable for non-native students with a B2 language level.\nKeep all technical terms intact, but resolve overly nested sentences (Schachtelsätze) and avoid unnecessary passive voice.\nMaintain the original tone and all formatting (especially AsciiDoc/Markdown syntax and source blocks).\nOutput ONLY the rewritten text. Do not add explanations or comments.",
-              "temperature": 0.2
+              "reasoningEffort": "low"
             },
             {
               "name": "Rewrite for Agent",
-              "prompt": "Translate the user message text into English and restructure it for an AI agent. Requirements: token-efficient, no information loss.\n\nYou have the following Markdown structural elements available, which you can use and combine:\n\n- Tables\n- Lists (ordered and unordered).\n- Plain text (prose).\n\nOutput ONLY the rewritten text. Do not add explanations or comments.",
-              "temperature": 0.2
+              "prompt": "Translate the provided text in the user message into English and restructure it to be token-efficient for an AI agent. Remove redundancies. Use Markdown structure elements.\n\nOutput ONLY the rewritten text. Do not add explanations or comments.",
+              "reasoningEffort": "medium"
             }
           ],
           "description": "List of system prompts available for the 'Send to AI' command."

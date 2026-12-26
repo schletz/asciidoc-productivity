@@ -1,18 +1,18 @@
 import * as vscode from 'vscode';
-import ConfigurationService from './ConfigurationService';
+import ConfigurationService, { REASONING_EFFORT_LEVELS, ReasoningEffort } from './ConfigurationService';
 import LLMService from './LLMService';
 
 const outputChannel = vscode.window.createOutputChannel("LLM-SendToAi");
 
 interface PromptQuickPickItem extends vscode.QuickPickItem {
     systemPrompt: string;
-    temperature: number;
+    reasoningEffort?: ReasoningEffort;
     isCustom: boolean;
 }
 
 /**
- * Command handler: lets the user pick a system prompt (or enter one with a temperature),
- * sends the trimmed selection to the LLM and replaces the selection with the answer.
+ * Command handler: lets the user pick a system prompt (or enter one with an optional reasoning
+ * effort), sends the trimmed selection to the LLM and replaces the selection with the answer.
  * Errors are shown as warnings.
  * @param configurationService - Source of the system prompts.
  * @param llmService - Sends the request.
@@ -46,16 +46,16 @@ export async function sendToAi(
             label: p.name,
             detail: p.prompt,
             systemPrompt: p.prompt,
-            temperature: p.temperature ?? 0.1,
+            reasoningEffort: p.reasoningEffort,
             isCustom: false
         }));
 
         quickPickItems.push({
             label: '$(pencil) Custom Prompt...',
-            description: 'Enter a specific prompt and temperature for this execution',
+            description: 'Enter a specific prompt and optional reasoning effort for this execution',
             detail: 'Temporary custom prompt',
             systemPrompt: '',
-            temperature: 0.1,
+            reasoningEffort: undefined,
             isCustom: true
         });
 
@@ -67,7 +67,7 @@ export async function sendToAi(
         if (!selectedOption) { return; }
 
         let systemPrompt = selectedOption.systemPrompt;
-        let temperature = selectedOption.temperature;
+        let reasoningEffort = selectedOption.reasoningEffort;
 
         if (selectedOption.isCustom) {
             const customInput = await vscode.window.showInputBox({
@@ -78,20 +78,16 @@ export async function sendToAi(
             if (!customInput) { return; }
             systemPrompt = customInput;
 
-            const tempInput = await vscode.window.showInputBox({
-                prompt: 'Enter temperature (e.g. 0.1 for precise, 0.7 for creative)',
-                value: '0.1',
-                validateInput: (text) => {
-                    const val = parseFloat(text);
-                    if (isNaN(val) || val < 0) {
-                        return 'Please enter a valid positive number';
-                    }
-                    return null;
-                }
+            const effortItems: Array<vscode.QuickPickItem & { value?: ReasoningEffort }> = [
+                { label: 'Default (omit)', description: 'Do not send a reasoning effort parameter' },
+                ...REASONING_EFFORT_LEVELS.map(level => ({ label: level, value: level }))
+            ];
+            const selectedEffort = await vscode.window.showQuickPick(effortItems, {
+                placeHolder: 'Select optional reasoning effort'
             });
 
-            if (!tempInput) { return; }
-            temperature = parseFloat(tempInput);
+            if (!selectedEffort) { return; }
+            reasoningEffort = selectedEffort.value;
         }
 
         const userPrompt = textToProcess;
@@ -102,7 +98,7 @@ export async function sendToAi(
             cancellable: false
         }, async () => {
             const result = await llmService.sendPrompt(
-                systemPrompt, userPrompt, temperature, outputChannel);
+                systemPrompt, userPrompt, reasoningEffort, outputChannel);
 
             // The selection captured before the request is replaced, even if the cursor moved meanwhile.
             await editor.edit(editBuilder => {

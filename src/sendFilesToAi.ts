@@ -1,13 +1,13 @@
 import * as vscode from 'vscode';
 import path from 'path';
-import ConfigurationService from './ConfigurationService';
+import ConfigurationService, { REASONING_EFFORT_LEVELS, ReasoningEffort } from './ConfigurationService';
 import LLMService from './LLMService';
 
 const outputChannel = vscode.window.createOutputChannel("LLM-SendFilesToAi");
 
 interface PromptQuickPickItem extends vscode.QuickPickItem {
     systemPrompt: string;
-    temperature: number;
+    reasoningEffort?: ReasoningEffort;
     isCustom: boolean;
 }
 
@@ -49,7 +49,7 @@ async function collectFiles(
  * @param clickedUri - Item the context menu was opened on.
  * @param selectedUris - All selected explorer items; take precedence over clickedUri.
  * @param configurationService - Source of the system prompts.
- * @param llmService - Sends the requests; remembers temperature rejections across the files.
+ * @param llmService - Sends the requests.
  */
 export async function sendFilesToAi(
     clickedUri: vscode.Uri | undefined,
@@ -79,16 +79,16 @@ export async function sendFilesToAi(
         label: p.name,
         detail: p.prompt,
         systemPrompt: p.prompt,
-        temperature: p.temperature ?? 0.1,
+        reasoningEffort: p.reasoningEffort,
         isCustom: false
     }));
 
     quickPickItems.push({
         label: '$(pencil) Custom Prompt...',
-        description: 'Enter a specific prompt and temperature for this execution',
+        description: 'Enter a specific prompt and optional reasoning effort for this execution',
         detail: 'Temporary custom prompt',
         systemPrompt: '',
-        temperature: 0.1,
+        reasoningEffort: undefined,
         isCustom: true
     });
 
@@ -100,7 +100,7 @@ export async function sendFilesToAi(
     if (!selectedOption) { return; }
 
     let systemPrompt = selectedOption.systemPrompt;
-    let temperature = selectedOption.temperature;
+    let reasoningEffort = selectedOption.reasoningEffort;
 
     if (selectedOption.isCustom) {
         const customInput = await vscode.window.showInputBox({
@@ -109,12 +109,15 @@ export async function sendFilesToAi(
         if (!customInput) { return; }
         systemPrompt = customInput;
 
-        const tempInput = await vscode.window.showInputBox({
-            prompt: 'Enter temperature (e.g. 0.1)',
-            value: '0.1'
+        const effortItems: Array<vscode.QuickPickItem & { value?: ReasoningEffort }> = [
+            { label: 'Default (omit)', description: 'Do not send a reasoning effort parameter' },
+            ...REASONING_EFFORT_LEVELS.map(level => ({ label: level, value: level }))
+        ];
+        const selectedEffort = await vscode.window.showQuickPick(effortItems, {
+            placeHolder: 'Select optional reasoning effort'
         });
-        if (!tempInput) { return; }
-        temperature = parseFloat(tempInput);
+        if (!selectedEffort) { return; }
+        reasoningEffort = selectedEffort.value;
     }
 
     const totalBytes = fileItems.reduce((sum, item) => sum + item.size, 0);
@@ -152,7 +155,7 @@ export async function sendFilesToAi(
                 const fileContent = (Buffer.from(fileData) as any).getStringWithEncodingDetection();
 
                 const result = await llmService.sendPrompt(
-                    systemPrompt, fileContent, temperature, outputChannel
+                    systemPrompt, fileContent, reasoningEffort, outputChannel
                 );
                 if (result.stats && result.stats.hasLengthExceeded) {
                     const message = `WARNING: Skipped processing ${fileItem.uri}: The limit for maxOutputTokens has been exceeded.`;

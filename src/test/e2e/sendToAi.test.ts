@@ -48,11 +48,49 @@ suite('E2E: sendToAi', () => {
         assert.strictEqual(request.path, '/v1/chat/completions');
         assert.strictEqual(request.headers.authorization, 'Bearer EMPTY');
         assert.strictEqual(request.body.model, 'local-test-model');
-        assert.strictEqual(request.body.temperature, 0.1);
+        assert.strictEqual('temperature' in request.body, false);
+        assert.strictEqual(request.body.reasoning_effort, 'low');
         assert.deepStrictEqual(request.body.messages[1], { role: 'user', content: 'This are wrong.' });
     });
 
-    test('uses the Anthropic dialect and omits the temperature for Claude 5 models', async () => {
+    test('omits reasoning_effort when a built-in prompt is overridden with null', async () => {
+        await settings.set('completionsUrl', llm.openAiUrl);
+        await settings.set('llm', 'local-test-model');
+        await settings.set('systemPrompts', [{
+            name: 'Check spelling and grammar',
+            reasoningEffort: null
+        }]);
+        llm.respondWith('Fixed.');
+        const editor = await TestWorkspace.openDocument('sendToAiReasoningEffortNull.adoc', '«Broken.»');
+
+        await TestWorkspace.runCommand('sendToAi');
+
+        assert.strictEqual(editor.document.getText(), 'Fixed.');
+        const request = llm.lastRequest!;
+        assert.strictEqual('reasoning_effort' in request.body, false);
+        assert.strictEqual('temperature' in request.body, false);
+        assert.ok(request.body.messages[0].content.startsWith('Correct spelling, grammar, and punctuation'));
+    });
+
+    test('overrides only reasoningEffort of a built-in prompt while keeping its text', async () => {
+        await settings.set('completionsUrl', llm.openAiUrl);
+        await settings.set('llm', 'local-test-model');
+        await settings.set('systemPrompts', [{
+            name: 'Check spelling and grammar',
+            reasoningEffort: 'high'
+        }]);
+        llm.respondWith('Fixed.');
+        const editor = await TestWorkspace.openDocument('sendToAiReasoningEffortOverride.adoc', '«Broken.»');
+
+        await TestWorkspace.runCommand('sendToAi');
+
+        assert.strictEqual(editor.document.getText(), 'Fixed.');
+        const request = llm.lastRequest!;
+        assert.strictEqual(request.body.reasoning_effort, 'high');
+        assert.ok(request.body.messages[0].content.startsWith('Correct spelling, grammar, and punctuation'));
+    });
+
+    test('uses the Anthropic dialect and sends the built-in reasoning effort', async () => {
         llm.interceptAnthropic(sandbox);
         await settings.set('completionsUrl', 'https://api.anthropic.com/v1/');
         await settings.set('llm', 'claude-sonnet-5-5');
@@ -66,8 +104,31 @@ suite('E2E: sendToAi', () => {
         const request = llm.lastRequest!;
         assert.strictEqual(request.path, '/v1/messages');
         assert.strictEqual(request.headers['x-api-key'], 'test-key');
-        assert.strictEqual(request.body.temperature, undefined);
+        assert.strictEqual('temperature' in request.body, false);
+        assert.deepStrictEqual(request.body.output_config, { effort: 'low' });
         assert.ok(request.body.system.startsWith('Correct spelling, grammar, and punctuation'));
+    });
+
+    test('maps reasoningEffort to output_config.effort for Anthropic', async () => {
+        llm.interceptAnthropic(sandbox);
+        await settings.set('completionsUrl', 'https://api.anthropic.com/v1/');
+        await settings.set('llm', 'claude-sonnet-5-5');
+        await settings.set('apiKey', 'test-key');
+        await settings.set('systemPrompts', [{
+            name: 'Check spelling and grammar',
+            prompt: 'Correct spelling, grammar, and punctuation.',
+            reasoningEffort: 'high'
+        }]);
+        llm.respondWith('This is correct.');
+        const editor = await TestWorkspace.openDocument('sendToAiAnthropicEffort.adoc', '«This are wrong.»');
+
+        await TestWorkspace.runCommand('sendToAi');
+
+        assert.strictEqual(editor.document.getText(), 'This is correct.');
+        const request = llm.lastRequest!;
+        assert.strictEqual(request.path, '/v1/messages');
+        assert.deepStrictEqual(request.body.output_config, { effort: 'high' });
+        assert.strictEqual('temperature' in request.body, false);
     });
 
     test('shows a warning and keeps the selection on an API error', async () => {
